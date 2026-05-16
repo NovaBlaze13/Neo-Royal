@@ -1,0 +1,655 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>3D Battle Royale Prototype</title>
+  <style>
+    body { margin: 0; overflow: hidden; font-family: Arial, sans-serif; background-color: #000; }
+    canvas { display: block; }
+    #ui {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      color: white;
+      font-size: 18px;
+      font-weight: bold;
+      text-shadow: 2px 2px 4px #000;
+      z-index: 2;
+      pointer-events: none;
+      line-height: 1.4;
+    }
+    #startScreen, #gameOverScreen, #victoryScreen {
+      position: absolute;
+      width: 100%;
+      height: 100%;
+      color: white;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      z-index: 10;
+    }
+    #startScreen {
+      background: rgba(10, 15, 30, 0.95);
+    }
+    #gameOverScreen {
+      background: rgba(40, 10, 10, 0.95);
+    }
+    /* EPIC VICTORY ROYALE GRADIENT SCREEN */
+    #victoryScreen {
+      background: radial-gradient(circle, rgba(15,30,80,0.95) 0%, rgba(5,10,25,0.98) 100%);
+      display: none;
+    }
+    .victory-title {
+      font-size: 56px;
+      font-weight: 900;
+      text-transform: uppercase;
+      letter-spacing: 4px;
+      color: #fffb00;
+      text-shadow: 0 0 20px #ffaa00, 0 0 40px #ff5500;
+      margin-bottom: 5px;
+      animation: pulse 1.5s infinite alternate;
+    }
+    @keyframes pulse {
+      from { transform: scale(0.98); text-shadow: 0 0 15px #ffaa00; }
+      to { transform: scale(1.04); text-shadow: 0 0 30px #ffaa00, 0 0 50px #ffea00; }
+    }
+    button {
+      padding: 15px 35px;
+      font-size: 20px;
+      cursor: pointer;
+      margin-top: 25px;
+      background: #00ffff;
+      border: none;
+      color: #000;
+      font-weight: bold;
+      border-radius: 5px;
+      transition: 0.2s;
+    }
+    button:hover {
+      background: #ffffff;
+      box-shadow: 0 0 20px #00ffff;
+    }
+    .victory-btn {
+      background: #fffb00;
+    }
+    .victory-btn:hover {
+      background: #ffffff;
+      box-shadow: 0 0 20px #ffaa00;
+    }
+  </style>
+</head>
+<body>
+
+<div id="ui"></div>
+
+<div id="startScreen">
+  <h1>3D Sci-Fi Battle Royale</h1>
+  <p>WASD to Move • Aim with Mouse Pointer • Click & Hold to Shoot</p>
+  <p style="color: #00ffff; font-size: 16px; margin-top: 5px;">
+    Press <b>Q</b> to Switch Weapons (AR / Shotgun) <br>
+    Press <b>E</b> to Build Destructible Walls
+  </p>
+  <button onclick="startGame()">PLAY GAME</button>
+</div>
+
+<div id="gameOverScreen" style="display:none;">
+  <h1 style="font-size: 48px; color: #ff3333; text-shadow: 0 0 15px #ff0000;">DEFEATED</h1>
+  <p id="finalText" style="font-size: 20px;"></p>
+  <button onclick="restartGame()">Try Again</button>
+</div>
+
+<div id="victoryScreen">
+  <div class="victory-title">👑 VICTORY ROYALE 👑</div>
+  <p style="font-size: 22px; color: #00ffff; font-weight: bold; margin-top: 10px;">Champion of the Grid Zone</p>
+  <p id="victoryStats" style="font-size: 18px; opacity: 0.9; margin-top: 5px;"></p>
+  <button class="victory-btn" onclick="restartGame()">Claim Another Win</button>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+
+<script>
+// ================= GAME ENGINE STATE =================
+let gameState = "menu"; 
+
+// ================= THREE.JS GRAPHICS SETUP =================
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0a0f1d);
+scene.fog = new THREE.FogExp2(0x0a0f1d, 0.015);
+
+const camera = new THREE.PerspectiveCamera(60, window.innerWidth/window.innerHeight, 0.1, 1000);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+document.body.appendChild(renderer.domElement);
+
+// ================= ENVIRONMENTAL LIGHTING =================
+const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+scene.add(ambientLight);
+
+const dirLight = new THREE.DirectionalLight(0x90b0ff, 0.8);
+dirLight.position.set(10, 20, 10);
+scene.add(dirLight);
+
+// ================= THE ARENA BOUNDS =================
+const groundGeo = new THREE.PlaneGeometry(300, 300);
+const groundMat = new THREE.MeshStandardMaterial({ color: 0x111625, roughness: 0.8 });
+const ground = new THREE.Mesh(groundGeo, groundMat);
+ground.rotation.x = -Math.PI/2;
+scene.add(ground);
+
+const grid = new THREE.GridHelper(300, 60, 0x00ffff, 0x223344);
+grid.position.y = 0.01;
+scene.add(grid);
+
+// ================= SYSTEM DATA STORAGE =================
+let player, enemies = [], bullets = [], structures = [], playerWalls = [];
+let health = 100;
+let wallAmmo = 5;
+let startingEnemyCount = 8;
+let storm, stormRing;
+let mousePos = new THREE.Vector2();
+let raycaster = new THREE.Raycaster();
+
+// Weapon Profiles Config
+let currentWeapon = "AR"; 
+let lastPlayerShotTime = 0;
+const weaponConfig = {
+  AR: { fireRate: 150, speed: 2.5, color: 0x00ffff, size: 0.15 },
+  SHOTGUN: { fireRate: 600, speed: 2.0, color: 0xff00ff, size: 0.12 }
+};
+
+// ================= PROCEDURAL 3D MESH BUILDERS =================
+
+function createPlayerMesh() {
+  const group = new THREE.Group();
+  
+  const body = new THREE.Mesh(
+    new THREE.BoxGeometry(1.6, 0.6, 2.2),
+    new THREE.MeshStandardMaterial({ color: 0x00aaae, roughness: 0.5 })
+  );
+  body.position.y = 0.5;
+  group.add(body);
+
+  const cockpit = new THREE.Mesh(
+    new THREE.SphereGeometry(0.6, 16, 16),
+    new THREE.MeshStandardMaterial({ color: 0x00ffff, emissive: 0x003333 })
+  );
+  cockpit.position.set(0, 0.8, -0.2);
+  group.add(cockpit);
+
+  const turret = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.1, 0.1, 1.2),
+    new THREE.MeshStandardMaterial({ color: 0x333333 })
+  );
+  turret.rotation.x = Math.PI / 2;
+  turret.position.set(0, 0.7, -1);
+  group.add(turret);
+
+  return group;
+}
+
+function createEnemyMesh() {
+  const group = new THREE.Group();
+
+  const core = new THREE.Mesh(
+    new THREE.OctahedronGeometry(0.7),
+    new THREE.MeshStandardMaterial({ color: 0xff3333, emissive: 0x550000 })
+  );
+  core.position.y = 1.2;
+  group.add(core);
+
+  const ring = new THREE.Mesh(
+    new THREE.TorusGeometry(1.0, 0.15, 8, 24),
+    new THREE.MeshStandardMaterial({ color: 0x222222, roughness: 0.2 })
+  );
+  ring.position.y = 1.2;
+  ring.rotation.x = Math.PI/2;
+  group.add(ring);
+
+  return group;
+}
+
+function createCompoundBuilding(w, h, d) {
+  const buildingGroup = new THREE.Group();
+
+  const bodyGeo = new THREE.BoxGeometry(w, h, d);
+  const bodyMat = new THREE.MeshStandardMaterial({ color: 0x3a4454, roughness: 0.2, metalness: 0.8 });
+  const mainBody = new THREE.Mesh(bodyGeo, bodyMat);
+  mainBody.position.y = h / 2;
+  buildingGroup.add(mainBody);
+
+  const trimMat = new THREE.MeshBasicMaterial({ color: 0xff6600 }); 
+  const trimGeoH = new THREE.BoxGeometry(w + 0.1, 0.3, d + 0.1);
+  const trimH = new THREE.Mesh(trimGeoH, trimMat);
+  trimH.position.y = h - 1;
+  buildingGroup.add(trimH);
+
+  return buildingGroup;
+}
+
+function spawnStructures() {
+  structures.forEach(s => scene.remove(s));
+  structures = [];
+
+  for(let i = 0; i < 20; i++) {
+    const h = 6 + Math.random() * 12;
+    const w = 4 + Math.random() * 5;
+    const d = 4 + Math.random() * 5;
+    
+    const building = createCompoundBuilding(w, h, d);
+    let rx = (Math.random() - 0.5) * 160;
+    let rz = (Math.random() - 0.5) * 160;
+    
+    if(Math.abs(rx) < 15) rx += 20;
+    if(Math.abs(rz) < 15) rz += 20;
+
+    building.position.set(rx, 0, rz);
+    scene.add(building);
+    structures.push(building);
+  }
+}
+
+// ================= DEFENSIVE WALL PLACEMENT ENGINE =================
+function buildWall() {
+  if (gameState !== "playing" || wallAmmo <= 0) return;
+
+  let forwardDir = new THREE.Vector3(0, 0, -1).applyQuaternion(player.quaternion).normalize();
+  let spawnPos = player.position.clone().addScaledVector(forwardDir, 3.5);
+  spawnPos.y = 1.25; 
+
+  const wallGeo = new THREE.BoxGeometry(4.5, 2.5, 0.6);
+  const wallMat = new THREE.MeshStandardMaterial({ 
+    color: 0x33ff77, 
+    emissive: 0x004411,
+    roughness: 0.3 
+  });
+  const wallMesh = new THREE.Mesh(wallGeo, wallMat);
+  wallMesh.position.copy(spawnPos);
+  
+  wallMesh.lookAt(wallMesh.position.clone().add(forwardDir));
+  scene.add(wallMesh);
+  
+  playerWalls.push({
+    mesh: wallMesh,
+    health: 45, 
+    maxHealth: 45,
+    flashTimer: 0
+  });
+
+  wallAmmo--;
+}
+
+// ================= ENGINE INITS =================
+function initGame() {
+  if (player) scene.remove(player);
+  enemies.forEach(e => scene.remove(e.mesh));
+  bullets.forEach(b => scene.remove(b.mesh));
+  playerWalls.forEach(w => scene.remove(w.mesh));
+  if (stormRing) scene.remove(stormRing);
+
+  player = createPlayerMesh();
+  scene.add(player);
+
+  spawnStructures();
+  playerWalls = [];
+  enemies = [];
+
+  for (let i = 0; i < startingEnemyCount; i++) {
+    let eMesh = createEnemyMesh();
+    let rx = (Math.random() - 0.5) * 160;
+    let rz = (Math.random() - 0.5) * 160;
+    
+    if(Math.abs(rx) < 20) rx += 30;
+    if(Math.abs(rz) < 20) rz += 30;
+
+    eMesh.position.set(rx, 0, rz);
+    scene.add(eMesh);
+    
+    enemies.push({
+      mesh: eMesh,
+      lastShot: 0,
+      shotCooldown: 1800 + Math.random() * 1200
+    });
+  }
+
+  bullets = [];
+
+  storm = { x: 0, z: 0, radius: 90, shrink: 0.02 };
+  stormRing = new THREE.Mesh(
+    new THREE.RingGeometry(90, 91.5, 64),
+    new THREE.MeshBasicMaterial({ color: 0x00ffff, side: THREE.DoubleSide })
+  );
+  stormRing.rotation.x = -Math.PI / 2;
+  stormRing.position.y = 0.1;
+  scene.add(stormRing);
+
+  health = 100;
+  wallAmmo = 8;
+  currentWeapon = "AR";
+}
+
+// ================= CONTROLS =================
+let keys = {};
+document.addEventListener("keydown", e => {
+  keys[e.key.toLowerCase()] = true;
+  
+  if (e.key.toLowerCase() === 'q') {
+    currentWeapon = currentWeapon === "AR" ? "SHOTGUN" : "AR";
+  }
+  if (e.key.toLowerCase() === 'e') {
+    buildWall();
+  }
+});
+
+document.addEventListener("keyup", e => keys[e.key.toLowerCase()] = false);
+
+document.addEventListener("mousemove", e => {
+  mousePos.x = (e.clientX / window.innerWidth) * 2 - 1;
+  mousePos.y = -(e.clientY / window.innerHeight) * 2 + 1;
+});
+
+document.addEventListener("mousedown", e => { 
+  if(gameState === "playing" && e.button === 0) keys["click"] = true; 
+});
+document.addEventListener("mouseup", e => { 
+  if(e.button === 0) keys["click"] = false; 
+});
+
+// ================= TARGET FIRE SYSTEMS =================
+function fireBullet(position, direction, config, isEnemy) {
+  let bMesh = new THREE.Mesh(
+    new THREE.SphereGeometry(config.size, 8, 8),
+    new THREE.MeshBasicMaterial({ color: config.color })
+  );
+  bMesh.position.copy(position);
+  scene.add(bMesh);
+
+  bullets.push({
+    mesh: bMesh,
+    dir: direction,
+    speed: config.speed,
+    isEnemy: isEnemy,
+    aliveTime: 0,
+    maxLife: config.maxLife || 100
+  });
+}
+
+function playerShoot() {
+  let now = Date.now();
+  let config = weaponConfig[currentWeapon];
+
+  if (now - lastPlayerShotTime < config.fireRate) return;
+  lastPlayerShotTime = now;
+
+  let baseDir = new THREE.Vector3(0, 0, -1).applyQuaternion(player.quaternion).normalize();
+  let spawnPos = player.position.clone();
+  spawnPos.y = 0.7;
+
+  if (currentWeapon === "AR") {
+    fireBullet(spawnPos, baseDir, config, false);
+  } 
+  else if (currentWeapon === "SHOTGUN") {
+    const pelletCount = 5;
+    const spreadAngle = 0.18; 
+
+    for (let i = 0; i < pelletCount; i++) {
+      let angleOffset = ((i / (pelletCount - 1)) - 0.5) * spreadAngle;
+      let pelletDir = baseDir.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), angleOffset);
+      let shotgunPelletConfig = { ...config, maxLife: 25 }; 
+      fireBullet(spawnPos, pelletDir, shotgunPelletConfig, false);
+    }
+  }
+}
+
+function enemyShoot(enemy, targetPosition) {
+  let direction = new THREE.Vector3();
+  direction.subVectors(targetPosition, enemy.mesh.position).normalize();
+  direction.y = 0; 
+
+  let spawnPos = enemy.mesh.position.clone();
+  spawnPos.y = 1.2;
+
+  let enemyWeaponConfig = { speed: 0.9, color: 0xffaa00, size: 0.25 };
+  fireBullet(spawnPos, direction, enemyWeaponConfig, true);
+}
+
+// ================= UI GAME LIFE CYCLES =================
+function startGame() {
+  document.getElementById("startScreen").style.display = "none";
+  gameState = "playing";
+  initGame();
+}
+
+function gameOver(isVictory) {
+  gameState = "gameover";
+  keys["click"] = false; 
+
+  if (isVictory) {
+    // Show Epic Victory Royale Overlay
+    document.getElementById("victoryScreen").style.display = "flex";
+    document.getElementById("victoryStats").innerText = `Eliminated all ${startingEnemyCount} tactical drone units.`;
+  } else {
+    // Show Standard Loss Overlay
+    document.getElementById("gameOverScreen").style.display = "flex";
+    document.getElementById("finalText").innerText = "You placed #" + (enemies.length + 1) + ". Watch out for automated crossfire!";
+  }
+}
+
+function restartGame() {
+  document.getElementById("gameOverScreen").style.display = "none";
+  document.getElementById("victoryScreen").style.display = "none";
+  startGame();
+}
+
+// ================= CORE CALCULATIONS ENGINE =================
+function update() {
+  if (gameState !== "playing") return;
+
+  const playerSpeed = 0.4;
+  let moveX = 0;
+  let moveZ = 0;
+
+  if (keys["w"]) moveZ -= playerSpeed;
+  if (keys["s"]) moveZ += playerSpeed;
+  if (keys["a"]) moveX -= playerSpeed;
+  if (keys["d"]) moveX += playerSpeed;
+
+  player.position.x += moveX;
+  player.position.z += moveZ;
+
+  if (keys["click"]) playerShoot();
+
+  // Building Wall Collisions Loop
+  structures.forEach(s => {
+    let pBox = new THREE.Box3().setFromObject(player);
+    let sBox = new THREE.Box3().setFromObject(s.children[0]);
+    if(pBox.intersectsBox(sBox)) {
+      player.position.x -= moveX;
+      player.position.z -= moveZ;
+    }
+  });
+
+  // Player Built Cover Collision Tracker
+  playerWalls.forEach(w => {
+    let pBox = new THREE.Box3().setFromObject(player);
+    let wBox = new THREE.Box3().setFromObject(w.mesh);
+    if(pBox.intersectsBox(wBox)) {
+      player.position.x -= moveX;
+      player.position.z -= moveZ;
+    }
+  });
+
+  // Target Turning Calculations
+  raycaster.setFromCamera(mousePos, camera);
+  let intersects = raycaster.intersectObject(ground);
+  if (intersects.length > 0) {
+    let targetPoint = intersects[0].point;
+    targetPoint.y = player.position.y; 
+    player.lookAt(targetPoint);
+  }
+
+  // Camera Mechanics Positioning
+  camera.position.set(player.position.x, player.position.y + 22, player.position.z + 18);
+  camera.lookAt(player.position);
+
+  // Recovery of Wall Damage Colors
+  playerWalls.forEach(w => {
+    if(w.flashTimer > 0) {
+      w.flashTimer--;
+      if(w.flashTimer === 0) w.mesh.material.color.setHex(0x33ff77); 
+    }
+  });
+
+  // Bullets Life Calculations & Interactions Loop
+  for (let i = bullets.length - 1; i >= 0; i--) {
+    let b = bullets[i];
+    b.mesh.position.addScaledVector(b.dir, b.speed);
+    b.aliveTime += 1;
+
+    let removed = false;
+
+    if (!b.isEnemy) {
+      for (let eIdx = enemies.length - 1; eIdx >= 0; eIdx--) {
+        let e = enemies[eIdx];
+        if (b.mesh.position.distanceTo(e.mesh.position) < 1.8) {
+          scene.remove(e.mesh);
+          scene.remove(b.mesh);
+          enemies.splice(eIdx, 1);
+          bullets.splice(i, 1);
+          removed = true;
+          break;
+        }
+      }
+    } else {
+      if (b.mesh.position.distanceTo(player.position) < 1.5) {
+        health -= 12;
+        scene.remove(b.mesh);
+        bullets.splice(i, 1);
+        removed = true;
+      }
+    }
+
+    if (removed) continue;
+
+    // Projectile Vs Defensive Wall Calculations
+    for (let wIdx = playerWalls.length - 1; wIdx >= 0; wIdx--) {
+      let w = playerWalls[wIdx];
+      let wBox = new THREE.Box3().setFromObject(w.mesh);
+      if (wBox.containsPoint(b.mesh.position)) {
+        scene.remove(b.mesh);
+        bullets.splice(i, 1);
+        removed = true;
+
+        if (b.isEnemy) {
+          w.health -= 15;
+          w.mesh.material.color.setHex(0xffffff); 
+          w.flashTimer = 5;
+
+          if (w.health <= 0) {
+            scene.remove(w.mesh);
+            playerWalls.splice(wIdx, 1);
+          }
+        }
+        break;
+      }
+    }
+
+    if (removed) continue;
+
+    for (let s of structures) {
+      let sBox = new THREE.Box3().setFromObject(s.children[0]);
+      if(sBox.containsPoint(b.mesh.position)) {
+        scene.remove(b.mesh);
+        bullets.splice(i, 1);
+        removed = true;
+        break;
+      }
+    }
+
+    if (!removed && b.aliveTime > b.maxLife) {
+      scene.remove(b.mesh);
+      bullets.splice(i, 1);
+    }
+  }
+
+  // Enemy Line of Sight Smart AI
+  let now = Date.now();
+  enemies.forEach(e => {
+    let rayDir = new THREE.Vector3().subVectors(player.position, e.mesh.position).normalize();
+    let aiRaycaster = new THREE.Raycaster(e.mesh.position.clone(), rayDir);
+    
+    let checkObjects = playerWalls.map(w => w.mesh);
+    let wallIntersections = aiRaycaster.intersectObjects(checkObjects);
+
+    let targetToAttack = player.position;
+    let isBlockedByWall = false;
+
+    if (wallIntersections.length > 0 && wallIntersections[0].distance < e.mesh.position.distanceTo(player.position)) {
+      targetToAttack = wallIntersections[0].point; 
+      isBlockedByWall = true;
+    }
+
+    e.mesh.lookAt(targetToAttack.x, e.mesh.position.y, targetToAttack.z);
+    
+    if (!isBlockedByWall) {
+      e.mesh.position.lerp(player.position, 0.006);
+    }
+
+    e.mesh.children[0].position.y = 1.2 + Math.sin(now * 0.003) * 0.1;
+    e.mesh.children[1].rotation.z += 0.02;
+
+    if (!e.lastShot) e.lastShot = now + Math.random() * 2000;
+    if (now - e.lastShot > e.shotCooldown) {
+      if (e.mesh.position.distanceTo(player.position) < 45) {
+        enemyShoot(e, targetToAttack);
+        e.lastShot = now;
+      }
+    }
+  });
+
+  // Radioactive Border Ring Updates
+  if (storm.radius > 5) {
+    storm.radius -= storm.shrink;
+    stormRing.geometry.dispose(); 
+    stormRing.geometry = new THREE.RingGeometry(storm.radius, storm.radius + 1.5, 64);
+  }
+
+  let distFromCenter = Math.sqrt(player.position.x**2 + player.position.z**2);
+  if (distFromCenter > storm.radius) {
+    health -= 0.4;
+  }
+
+  // Check Game State Ending States
+  if (health <= 0) {
+    gameOver(false); // Defeated state
+  } else if (enemies.length === 0) {
+    gameOver(true);  // Victory Royale state
+  }
+
+  // Interface Text Engine Rendering
+  const weaponColor = currentWeapon === "AR" ? "#00ffff" : "#ff00ff";
+  document.getElementById("ui").innerHTML =
+    `<span style="color: ${health > 30 ? '#00ffcc' : '#ff3333'}">HEALTH: ${Math.max(0, Math.floor(health))}%</span><br>` +
+    `WEAPON: <span style="color: ${weaponColor}">${currentWeapon} [Q]</span><br>` +
+    `WALLS: <span style="color: #33ff77">${wallAmmo} Available [E]</span><br>` +
+    `ENEMIES ALIVE: ${enemies.length}<br>` +
+    `STORM RADIUS: ${Math.floor(storm.radius)}m`;
+}
+
+// ================= RENDER CONTROL REGISTRATION =================
+function animate() {
+  requestAnimationFrame(animate);
+  update();
+  renderer.render(scene, camera);
+}
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+animate();
+</script>
+
+</body>
+</html>
